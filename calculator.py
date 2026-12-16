@@ -17,6 +17,11 @@ methods over the same rolling 24-hour window so they can be compared:
 - FAO-56 with estimated sun: the same Penman-Monteith, but with solar
   radiation estimated from the day's temperature range (FAO-56 eq. 50)
   instead of the solar sensor - FAO-56's fallback when Rs isn't measured.
+- FAO-56 with RHmax/RHmin ea: the same Penman-Monteith, but with actual
+  vapour pressure from FAO-56 eq. 17 (RHmax paired with es(Tmin), RHmin
+  with es(Tmax)) instead of the measured-dewpoint/RH_mean ea the primary
+  result uses - for comparing against that alternative ea source when
+  RHmax/RHmin are available.
 """
 
 import math
@@ -64,12 +69,14 @@ def _compute_from_observations(obs: list[dict], latitude: float, elevation: floa
     T_max  = max(temps)
     T_min  = min(temps)
     RH_mean = sum(rhs) / len(rhs)
+    RH_max  = max(rhs)
+    RH_min  = min(rhs)
     u_mean  = sum(winds) / len(winds) if winds else 0.0
     Rs_wm2  = sum(solars) / len(solars) if solars else 0.0
     T_dew_mean = sum(dews) / len(dews) if dews else None
 
     result = _fao56(T_mean, T_max, T_min, RH_mean, u_mean, T_dew_mean, Rs_wm2,
-                     latitude, elevation, anemometer_height, J)
+                     latitude, elevation, anemometer_height, J, RH_max, RH_min)
     timestamps = [o["timestamp"] for o in obs]
     return {
         "window_start":      min(timestamps),
@@ -250,9 +257,16 @@ def compute_etp_from_summary(summary: dict, latitude: float, elevation: float,
     if T_max is None or T_min is None or T_mean is None or RH_mean is None:
         return None
 
+    # RHmax/RHmin field names unconfirmed against a real Xweather response
+    # (no live credentials to check) - guessed from the "avg" (no "C" suffix,
+    # since % has no unit letter) pattern the existing RH_mean field uses.
+    # Harmless if wrong: just means this summary path never gets the
+    # fao56_ea_rhminmax alt method, same as if they were genuinely absent.
+    RH_max, RH_min = rh.get("max"), rh.get("min")
+
     J = day.timetuple().tm_yday
     result = _fao56(T_mean, T_max, T_min, RH_mean, wind.get("avgMPS") or 0.0, dewpt.get("avgC"),
-                     solrad.get("avgWM2") or 0.0, latitude, elevation, anemometer_height, J)
+                     solrad.get("avgWM2") or 0.0, latitude, elevation, anemometer_height, J, RH_max, RH_min)
     return {
         "computed_at":       int(time.time()),
         "observation_count": temp.get("count"),
@@ -262,7 +276,8 @@ def compute_etp_from_summary(summary: dict, latitude: float, elevation: float,
 
 def _fao56(T_mean: float, T_max: float, T_min: float, RH_mean: float, u_mean: float,
            T_dew_mean: float | None, Rs_wm2: float, latitude: float, elevation: float,
-           anemometer_height: float, J: int) -> dict:
+           anemometer_height: float, J: int,
+           RH_max: float | None = None, RH_min: float | None = None) -> dict:
     """Core FAO-56 Penman-Monteith (+ the four alternative methods), given
     already-aggregated daily inputs - shared by compute_etp (aggregated from
     our own polled observations) and compute_etp_from_summary (aggregated by
@@ -310,9 +325,13 @@ def _fao56(T_mean: float, T_max: float, T_min: float, RH_mean: float, u_mean: fl
     # Clear-sky radiation Rso (FAO-56 eq. 37)
     Rso = max((0.75 + 2e-5 * elevation) * Ra, 0.01)
 
-    def penman_monteith(Rs: float) -> tuple[float, float]:
-        """FAO-56 Penman-Monteith for a given daily Rs (MJ/m²/day).
+    def penman_monteith(Rs: float, ea_value: float | None = None) -> tuple[float, float]:
+        """FAO-56 Penman-Monteith for a given daily Rs (MJ/m²/day), optionally
+        with a different actual vapour pressure than the primary `ea` (for
+        comparing ea sources against each other on the same Rs/Rn otherwise).
         Returns (ET0 mm/day, Rn)."""
+        ea_use = ea if ea_value is None else ea_value
+
         # Net shortwave radiation Rns (FAO-56 eq. 38, albedo α=0.23 for grass)
         Rns = (1 - 0.23) * Rs
 
@@ -322,7 +341,7 @@ def _fao56(T_mean: float, T_max: float, T_min: float, RH_mean: float, u_mean: fl
         Rnl = (
             sigma
             * ((T_max + 273.16) ** 4 + (T_min + 273.16) ** 4) / 2
-            * (0.34 - 0.14 * math.sqrt(max(ea, 0.0)))
+            * (0.34 - 0.14 * math.sqrt(max(ea_use, 0.0)))
             * (1.35 * rs_rso - 0.35)
         )
 
@@ -330,7 +349,7 @@ def _fao56(T_mean: float, T_max: float, T_min: float, RH_mean: float, u_mean: fl
 
         # FAO-56 Penman-Monteith (eq. 6)
         et0 = (
-            0.408 * delta * Rn + gamma * (900 / (T_mean + 273)) * u2 * (es - ea)
+            0.408 * delta * Rn + gamma * (900 / (T_mean + 273)) * u2 * (es - ea_use)
         ) / (delta + gamma * (1 + 0.34 * u2))
         return max(et0, 0.0), Rn
 
@@ -343,6 +362,15 @@ def _fao56(T_mean: float, T_max: float, T_min: float, RH_mean: float, u_mean: fl
     # read temperature/humidity/wind from a PWS (e.g. Yardian) appear to do.
     Rs_est = 0.16 * math.sqrt(max(T_max - T_min, 0.0)) * Ra
     ET0_est_sun, _ = penman_monteith(Rs_est)
+
+    # Same Rs/Rn otherwise, but with ea from FAO-56 eq. 17 (RHmax/RHmin
+    # paired with es(Tmin)/es(Tmax)) instead of the measured-dewpoint/
+    # RH_mean ea above - research/comparison only, not the default source,
+    # since dewpoint is still preferred when it's available (see `ea` above).
+    ET0_ea_rhminmax = None
+    if RH_max is not None and RH_min is not None:
+        ea_rhminmax = (_sat_vp(T_min) * RH_max / 100 + _sat_vp(T_max) * RH_min / 100) / 2
+        ET0_ea_rhminmax, _ = penman_monteith(Rs, ea_value=ea_rhminmax)
 
     # MJ/m²/day -> mm/day: divide by the latent heat of vaporisation λ
     # (≈2.45 MJ/kg at ~20°C), i.e. multiply by 1/λ = 0.408.
@@ -364,15 +392,22 @@ def _fao56(T_mean: float, T_max: float, T_min: float, RH_mean: float, u_mean: fl
     turc_k = 1.0 if RH_mean >= 50 else 1 + (50 - RH_mean) / 70
     ET0_turc = max(0.013 * (T_mean / (T_mean + 15)) * (23.8846 * Rs + 50) * turc_k, 0.0)
 
+    et0_alt_mm = {
+        "hargreaves_samani": round(ET0_hs, 3),
+        "priestley_taylor":  round(ET0_pt, 3),
+        "makkink":           round(ET0_mk, 3),
+        "turc":              round(ET0_turc, 3),
+        "fao56_estimated_sun": round(ET0_est_sun, 3),
+    }
+    # Omitted entirely (not set to None) when RHmax/RHmin aren't available -
+    # consumers (e.g. compute_etp_intraday's per-method distribution) assume
+    # every key in this dict has a real numeric value.
+    if ET0_ea_rhminmax is not None:
+        et0_alt_mm["fao56_ea_rhminmax"] = round(ET0_ea_rhminmax, 3)
+
     return {
         "et0_mm": round(ET0, 3),
-        "et0_alt_mm": {
-            "hargreaves_samani": round(ET0_hs, 3),
-            "priestley_taylor":  round(ET0_pt, 3),
-            "makkink":           round(ET0_mk, 3),
-            "turc":              round(ET0_turc, 3),
-            "fao56_estimated_sun": round(ET0_est_sun, 3),
-        },
+        "et0_alt_mm": et0_alt_mm,
     }
 
 

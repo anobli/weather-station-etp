@@ -951,6 +951,7 @@ const methodLabel = {
   makkink:           'Makkink',
   turc:              'Turc',
   fao56_estimated_sun: 'FAO-56, estimated sun',
+  fao56_ea_rhminmax: 'FAO-56, RHmax/RHmin ea',
 };
 const methodColor = {
   penman_monteith:   '#7dd3fc',
@@ -959,6 +960,7 @@ const methodColor = {
   makkink:           '#fbbf24',
   turc:              '#c084fc',
   fao56_estimated_sun: '#fb923c',
+  fao56_ea_rhminmax: '#a3e635',
 };
 
 let lastDailyDays = [];
