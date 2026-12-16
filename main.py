@@ -1440,6 +1440,18 @@ document.getElementById('browse-range').onsubmit = e => {
   loadBrowse();
 };
 
+function updateBrowseCsvHref() {
+  const form = document.getElementById('browse-range');
+  const start = form.elements.start.value;
+  const end = form.elements.end.value;
+  const exportEndpoint = browseMode === 'archive' ? '/api/export/archive' : '/api/export/range';
+  document.getElementById('browse-csv').href = (station && start && end)
+    ? `${exportEndpoint}?station=${encodeURIComponent(station)}&start=${start}&end=${end}`
+    : '#';
+}
+document.querySelector('#browse-range [name=start]').addEventListener('input', updateBrowseCsvHref);
+document.querySelector('#browse-range [name=end]').addEventListener('input', updateBrowseCsvHref);
+
 async function loadBrowse() {
   if (!station) return;
   const form = document.getElementById('browse-range');
@@ -1449,9 +1461,7 @@ async function loadBrowse() {
   const cols = BROWSE_COLUMNS[browseMode];
 
   const endpoint = browseMode === 'archive' ? '/api/observations/archive' : '/api/observations/range';
-  const exportEndpoint = browseMode === 'archive' ? '/api/export/archive' : '/api/export/range';
-  document.getElementById('browse-csv').href =
-    `${exportEndpoint}?station=${encodeURIComponent(station)}&start=${start}&end=${end}`;
+  updateBrowseCsvHref();
 
   document.getElementById('browse-thead').innerHTML = `<tr>${cols.map(([label]) => `<th>${label}</th>`).join('')}</tr>`;
   const tbody = document.getElementById('browse-tbody');
