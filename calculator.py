@@ -65,7 +65,6 @@ def _compute_from_observations(obs: list[dict], latitude: float, elevation: floa
     if anems:
         anemometer_height = sum(anems) / len(anems)
 
-    T_mean = sum(temps) / len(temps)
     T_max  = max(temps)
     T_min  = min(temps)
     RH_mean = sum(rhs) / len(rhs)
@@ -75,7 +74,7 @@ def _compute_from_observations(obs: list[dict], latitude: float, elevation: floa
     Rs_wm2  = sum(solars) / len(solars) if solars else 0.0
     T_dew_mean = sum(dews) / len(dews) if dews else None
 
-    result = _fao56(T_mean, T_max, T_min, RH_mean, u_mean, T_dew_mean, Rs_wm2,
+    result = _fao56(T_max, T_min, RH_mean, u_mean, T_dew_mean, Rs_wm2,
                      latitude, elevation, anemometer_height, J, RH_max, RH_min)
     timestamps = [o["timestamp"] for o in obs]
     return {
@@ -253,8 +252,8 @@ def compute_etp_from_summary(summary: dict, latitude: float, elevation: float,
     dewpt = summary.get("dewpt") or {}
     solrad = summary.get("solrad") or {}
 
-    T_max, T_min, T_mean, RH_mean = temp.get("maxC"), temp.get("minC"), temp.get("avgC"), rh.get("avg")
-    if T_max is None or T_min is None or T_mean is None or RH_mean is None:
+    T_max, T_min, RH_mean = temp.get("maxC"), temp.get("minC"), rh.get("avg")
+    if T_max is None or T_min is None or RH_mean is None:
         return None
 
     # RHmax/RHmin field names unconfirmed against a real Xweather response
@@ -265,7 +264,7 @@ def compute_etp_from_summary(summary: dict, latitude: float, elevation: float,
     RH_max, RH_min = rh.get("max"), rh.get("min")
 
     J = day.timetuple().tm_yday
-    result = _fao56(T_mean, T_max, T_min, RH_mean, wind.get("avgMPS") or 0.0, dewpt.get("avgC"),
+    result = _fao56(T_max, T_min, RH_mean, wind.get("avgMPS") or 0.0, dewpt.get("avgC"),
                      solrad.get("avgWM2") or 0.0, latitude, elevation, anemometer_height, J, RH_max, RH_min)
     return {
         "computed_at":       int(time.time()),
@@ -274,7 +273,7 @@ def compute_etp_from_summary(summary: dict, latitude: float, elevation: float,
     }
 
 
-def _fao56(T_mean: float, T_max: float, T_min: float, RH_mean: float, u_mean: float,
+def _fao56(T_max: float, T_min: float, RH_mean: float, u_mean: float,
            T_dew_mean: float | None, Rs_wm2: float, latitude: float, elevation: float,
            anemometer_height: float, J: int,
            RH_max: float | None = None, RH_min: float | None = None) -> dict:
@@ -282,6 +281,15 @@ def _fao56(T_mean: float, T_max: float, T_min: float, RH_mean: float, u_mean: fl
     already-aggregated daily inputs - shared by compute_etp (aggregated from
     our own polled observations) and compute_etp_from_summary (aggregated by
     the vendor itself). Returns {et0_mm, et0_alt_mm}."""
+    # Mean daily air temperature (FAO-56 §3.3, eq. used throughout this
+    # function): FAO-56 defines this as (Tmax+Tmin)/2, not the average of
+    # continuous/hourly readings - a convention from when most stations only
+    # ever reported daily min/max. We have continuous data and could compute
+    # a truer average, but using the FAO-56 definition keeps this result
+    # consistent with other FAO-56 implementations (e.g. this project's own
+    # xlsx reference spreadsheets) rather than a quietly different number.
+    T_mean = (T_max + T_min) / 2
+
     # Adjust wind speed from anemometer height to 2 m (FAO-56 eq. 47)
     if anemometer_height != 2.0 and anemometer_height > 1.0:
         u2 = u_mean * 4.87 / math.log(67.8 * anemometer_height - 5.42)
