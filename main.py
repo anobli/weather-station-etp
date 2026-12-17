@@ -1268,12 +1268,10 @@ async function loadToday() {
   setState('today', 'content');
   const finalized = dateStr !== todayStr();
   document.getElementById('today-badge').hidden = finalized;
-  // FAO-56, estimated sun tracks the competitor's numbers most closely, so
-  // it's the headline method - falling back to Penman-Monteith (measured
-  // sun) on stations/days where the estimated-sun alt isn't available
-  // (e.g. Météo France, which has no et0_alt_mm at all).
-  const headlineMethod = summary.et0_alt_mm?.fao56_estimated_sun != null ? 'fao56_estimated_sun' : 'penman_monteith';
-  const headlineEt0 = headlineMethod === 'fao56_estimated_sun' ? summary.et0_alt_mm.fao56_estimated_sun : summary.et0_mm;
+  // Penman-Monteith (measured sun) is the reference method - always present
+  // (et0_mm) regardless of station type, unlike the et0_alt_mm entries.
+  const headlineMethod = 'penman_monteith';
+  const headlineEt0 = summary.et0_mm;
   document.getElementById('today-et0').innerHTML = headlineEt0 != null
     ? `${headlineEt0.toFixed(2)}<span class="unit">mm/day</span>`
     : `—<span class="unit">mm/day</span>`;
@@ -1531,10 +1529,9 @@ async function refresh() {
   loadDaily();
 
   if (etp) {
-    // Same headline method as the Today tab: FAO-56, estimated sun when
-    // available, else Penman-Monteith (measured sun).
-    const headlineMethod = etp.et0_alt_mm_per_day?.fao56_estimated_sun != null ? 'fao56_estimated_sun' : 'penman_monteith';
-    const headlineEt0 = headlineMethod === 'fao56_estimated_sun' ? etp.et0_alt_mm_per_day.fao56_estimated_sun : etp.et0_mm_per_day;
+    // Same headline method as the Today tab: Penman-Monteith (reference).
+    const headlineMethod = 'penman_monteith';
+    const headlineEt0 = etp.et0_mm_per_day;
     document.getElementById('etp').innerHTML =
       `${headlineEt0.toFixed(2)}<span class="unit">mm/day</span>`;
     document.getElementById('etp-sub').textContent =
@@ -1579,7 +1576,7 @@ async function refresh() {
   tbody.innerHTML = hist.entries.length === 0
     ? '<tr><td colspan="3" style="color:#64748b">no history yet</td></tr>'
     : hist.entries.map(e => {
-        const headlineEt0 = e.et0_alt_mm_per_day?.fao56_estimated_sun ?? e.et0_mm_per_day;
+        const headlineEt0 = e.et0_mm_per_day;
         return `<tr>
           <td>${periodLabel(e.window_start, e.window_end)}</td>
           <td>${headlineEt0.toFixed(3)}</td>
@@ -1599,16 +1596,11 @@ function drawDailyChart(days) {
   const series = {};
   if (dailyMode === 'absolute') series.penman_monteith = days.map(d => d.et0_mm);
   days.forEach((d, i) => {
-    // Delta baseline is FAO-56, estimated sun (the UI's default method) -
-    // falling back to Penman-Monteith on days/stations where it isn't
-    // available yet (e.g. Météo France, or rows predating this method).
-    const baseline = d.et0_alt_mm.fao56_estimated_sun ?? d.et0_mm;
+    // Delta baseline is Penman-Monteith (reference), the UI's default
+    // method - it has no line of its own in delta mode since it'd always be 0.
+    const baseline = d.et0_mm;
     for (const [method, value] of Object.entries(d.et0_alt_mm)) {
-      if (dailyMode === 'delta' && method === 'fao56_estimated_sun') continue;  // it's the baseline itself
       (series[method] ??= Array(days.length).fill(null))[i] = dailyMode === 'delta' ? value - baseline : value;
-    }
-    if (dailyMode === 'delta') {
-      (series.penman_monteith ??= Array(days.length).fill(null))[i] = d.et0_mm - baseline;
     }
   });
   drawSeriesChart(canvas, legendEl, xLabels, series, { zeroLine: dailyMode === 'delta' });
